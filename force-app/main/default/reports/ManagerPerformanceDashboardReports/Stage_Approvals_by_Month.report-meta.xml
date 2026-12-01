@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Report xmlns="http://soap.sforce.com/2006/04/metadata">
+    <columns>
+        <field>CUST_NAME</field>
+    </columns>
+    <columns>
+        <field>Initiative_Stage__c.Approval_Status__c</field>
+    </columns>
+    <columns>
+        <field>Initiative_Stage__c.Status__c</field>
+    </columns>
+    <columns>
+        <field>Initiative_Stage__c.Accuracy_Level__c</field>
+    </columns>
+    <columns>
+        <aggregateTypes>Sum</aggregateTypes>
+        <field>CDF1</field>
+    </columns>
+    <customDetailFormulas>
+        <calculatedFormula>IF(ISPICKVAL(Initiative_Stage__c.Approval_Status__c, &quot;Approved&quot;) || ISPICKVAL(Initiative_Stage__c.Approval_Status__c, &quot;Auto-Approved&quot;), 0, 1)</calculatedFormula>
+        <dataType>Double</dataType>
+        <developerName>CDF1</developerName>
+        <label>Not Approved</label>
+        <scale>0</scale>
+    </customDetailFormulas>
+    <description>Initiative stages for a chosen month, grouped by manager then employee. Change the Start Date filter to pick any month. The Not Approved total shows how many stages each manager still owes.</description>
+    <filter>
+        <criteriaItems>
+            <column>Initiative_Stage__c.Requires_Approval__c</column>
+            <columnToColumn>false</columnToColumn>
+            <isUnlocked>true</isUnlocked>
+            <operator>equals</operator>
+            <value>1</value>
+        </criteriaItems>
+        <criteriaItems>
+            <column>Initiative_Stage__c.Initiative_Stage_Hierarchy__c</column>
+            <columnToColumn>false</columnToColumn>
+            <isUnlocked>true</isUnlocked>
+            <operator>notEqual</operator>
+            <value>Child Stage</value>
+        </criteriaItems>
+    </filter>
+    <format>Summary</format>
+    <groupingsDown>
+        <dateGranularity>Month</dateGranularity>
+        <field>Initiative_Stage__c.Start_Date__c</field>
+        <sortOrder>Desc</sortOrder>
+    </groupingsDown>
+    <groupingsDown>
+        <dateGranularity>Day</dateGranularity>
+        <field>Initiative_Stage__c.Manager_Name__c</field>
+        <sortOrder>Asc</sortOrder>
+    </groupingsDown>
+    <groupingsDown>
+        <dateGranularity>Day</dateGranularity>
+        <field>Initiative_Stage__c.Employee_Name__c</field>
+        <sortOrder>Asc</sortOrder>
+    </groupingsDown>
+    <name>Stage Approvals by Month</name>
+    <reportType>CustomEntity$Initiative_Stage__c</reportType>
+    <scope>organization</scope>
+    <showDetails>true</showDetails>
+    <showGrandTotal>true</showGrandTotal>
+    <showSubTotals>true</showSubTotals>
+    <timeFrameFilter>
+        <dateColumn>Initiative_Stage__c.Start_Date__c</dateColumn>
+        <interval>INTERVAL_THISMONTH</interval>
+    </timeFrameFilter>
+</Report>
