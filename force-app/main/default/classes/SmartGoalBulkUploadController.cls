@@ -6,6 +6,7 @@ public with sharing class SmartGoalBulkUploadController {
         public String employeeEmail;
         public String employeeName;   // used when file has names instead of emails
         public String goalName;
+        public String businessPillar;  // pillar name from the CSV; resolved to a record by name
         public String goalDescription;
         public String metric;
         public Decimal weightPercentage;
@@ -210,19 +211,26 @@ public with sharing class SmartGoalBulkUploadController {
             // ── Step 3: Create an Initiative per new goal ────────────────────
             // Stages reference the Initiative on their layout, so each goal needs
             // a matching Initiative record for the fiscal year.
+            Map<String, Id> pillarByName = getBusinessPillarsByName();
             List<Initiative__c> initiativesToInsert = new List<Initiative__c>();
             for (Integer i = 0; i < goalsToInsert.size(); i++) {
                 String empKey = goalInsertKeys[i].substringBefore('|');
                 String gName  = goalInsertKeys[i].substringAfter('|');
                 Employee__c empRec = csvKeyToEmp.get(empKey);
-                initiativesToInsert.add(new Initiative__c(
-                    Initiative_Name__c = gName,
+                // gName is the lower-cased grouping key; the row carries the original casing
+                ParsedGoalRow firstRow = csvMap.get(empKey).get(gName)[0];
+                Initiative__c ini = new Initiative__c(
+                    Initiative_Name__c = firstRow.goalName,
                     Employee__c        = empRec != null ? empRec.Id : null,
                     Fiscal_Year__c     = targetFY,
                     Start_Date__c      = fiscalYearStart(targetFY),
                     End_Date__c        = fiscalYearEnd(targetFY),
                     Status__c          = 'In Progress'
-                ));
+                );
+                if (String.isNotBlank(firstRow.businessPillar)) {
+                    ini.Business_Pillar__c = pillarByName.get(firstRow.businessPillar.trim().toLowerCase());
+                }
+                initiativesToInsert.add(ini);
             }
             if (!initiativesToInsert.isEmpty()) {
                 insert initiativesToInsert;
@@ -260,8 +268,9 @@ public with sharing class SmartGoalBulkUploadController {
 
                 // If no row-based stages, auto-generate 12 monthly stages
                 if (!hasRowStages) {
+                    String displayName = !goalRows.isEmpty() ? goalRows[0].goalName : gName;
                     stagesToInsert.addAll(buildMonthlyStages(goalId, initiativeId, empId, ownerUserId, targetFY,
-                        gName, csvStageNames));
+                        displayName, csvStageNames));
                 }
             }
             if (!stagesToInsert.isEmpty()) {
@@ -311,6 +320,7 @@ public with sharing class SmartGoalBulkUploadController {
             r.employeeEmail   = strVal(m, 'Employee_Email');
             r.employeeName    = strVal(m, 'Employee_Name');
             r.goalName        = strVal(m, 'Goal_Name');
+            r.businessPillar  = strVal(m, 'Business_Pillar');
             r.goalDescription = strVal(m, 'Goal_Description');
             r.metric          = strVal(m, 'Metric');
             r.startDate       = coalesce(strVal(m, 'Goal_Start_Date'), strVal(m, 'Start_Date'));
@@ -484,6 +494,14 @@ public with sharing class SmartGoalBulkUploadController {
             try { s.End_Date__c = Date.parse(r.stageEndDate); } catch (Exception e) {}
         }
         return s;
+    }
+
+    private static Map<String, Id> getBusinessPillarsByName() {
+        Map<String, Id> result = new Map<String, Id>();
+        for (Business_Pillar__c p : [SELECT Id, Name FROM Business_Pillar__c]) {
+            if (String.isNotBlank(p.Name)) result.put(p.Name.trim().toLowerCase(), p.Id);
+        }
+        return result;
     }
 
     // fiscalYear format: "October YYYY - September YYYY"

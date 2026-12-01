@@ -251,6 +251,7 @@ export default class SmartGoalBulkUpload extends LightningElement {
         const ownerCol    = lc.findIndex(h => h.includes('ownership')) !== -1
             ? lc.findIndex(h => h.includes('ownership')) : 0;
         const goalNameCol = lc.findIndex(h => h.includes('initiative') && h.includes('name'));
+        const pillarCol   = lc.findIndex(h => h.includes('business pillar'));
         // Pick the shortest column that contains 'smart goal' — avoids the longer ID column
         const sgIdxs    = lc.reduce((acc, h, i) => { if (h.includes('smart goal')) acc.push(i); return acc; }, []);
         const goalTextCol = sgIdxs.length > 0
@@ -297,6 +298,7 @@ export default class SmartGoalBulkUpload extends LightningElement {
                 Employee_Email:    '',
                 Employee_Name:     lastEmployeeName,
                 Goal_Name:         goalName,
+                Business_Pillar:   pillarCol >= 0 ? (cols[pillarCol] || '').trim() : '',
                 Goal_Description:  goalText,
                 Metric:            '',
                 Weight_Percentage: '',
