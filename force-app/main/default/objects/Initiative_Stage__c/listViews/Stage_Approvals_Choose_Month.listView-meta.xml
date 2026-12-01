@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ListView xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Stage_Approvals_Choose_Month</fullName>
+    <columns>NAME</columns>
+    <columns>Employee_Name__c</columns>
+    <columns>Manager_Name__c</columns>
+    <columns>Approval_Status__c</columns>
+    <columns>Status__c</columns>
+    <columns>Accuracy_Level__c</columns>
+    <columns>Start_Date__c</columns>
+    <filterScope>Everything</filterScope>
+    <filters>
+        <field>Start_Date__c</field>
+        <operation>greaterOrEqual</operation>
+        <value>11/1/2026</value>
+    </filters>
+    <filters>
+        <field>Start_Date__c</field>
+        <operation>lessThan</operation>
+        <value>12/1/2026</value>
+    </filters>
+    <filters>
+        <field>Requires_Approval__c</field>
+        <operation>equals</operation>
+        <value>1</value>
+    </filters>
+    <filters>
+        <field>Initiative_Stage_Hierarchy__c</field>
+        <operation>notEqual</operation>
+        <value>Child Stage</value>
+    </filters>
+    <label>Stage Approvals - Choose Month</label>
+</ListView>
