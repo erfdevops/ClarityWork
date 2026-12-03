@@ -150,6 +150,7 @@ export default class TaskKanban extends LightningElement {
     _prevShowNewTaskModal = false;
     _prevShowTemplateForm = false;
     @track _newTaskSavedId = null;
+    @track savingTask = false;
     @track newTaskHasAttachments = false;
     @track editSmartGoalIds = [];
     @track editSmartGoalSearch = '';
@@ -1168,6 +1169,7 @@ export default class TaskKanban extends LightningElement {
     }
 
     handleCloseModal() {
+        if (this.savingTask) return;
         this.showNewTaskModal = false;
         this.newAssignOpen    = false;
         this.newAssignedLabel = '';
@@ -1201,69 +1203,111 @@ export default class TaskKanban extends LightningElement {
         this.newTask = { ...this.newTask, [field]: value };
     }
 
-    handleSaveTask() {
+    get saveTaskLabel() {
+        return this.savingTask ? 'Saving...' : 'Save';
+    }
+
+    async handleSaveTask() {
+        // Ignore repeat clicks while a save is in flight; each one would create another task.
+        if (this.savingTask) return;
         if (!this.newTask.Subject) {
             this.showError('Title is required', null);
             return;
         }
+        this.savingTask = true;
         const newAssignMo   = (this.newAssignMonth || '1').padStart(2, '0');
         const newAssignDate = this.newAssignOpen
             ? `${this.newAssignYear}-${newAssignMo}-01`
             : null;
-        createTask({
-            subject:       this.newTask.Subject,
-            projectId:     this.newProjectIds[0]     || null,
-            kanbanStatus:  this.newTask.Kanban_Status__c,
-            dueDate:       this.newTask.ActivityDate || null,
-            description:   this.newTask.Description,
-            priority:      this.newTask.Priority,
-            smartGoalIds:  this.newSmartGoalIds,
-            timeSpent:     this.newTask.timeSpent    != null ? this.newTask.timeSpent : null,
-            assignedToId:  this.newTask.assignedToId || null,
-            assignToMonth: newAssignDate
-        })
-        .then(result => {
-            this._newTaskSavedId = result.Id;
-            const taskId = result.Id;
-            return saveTaskRelations({ taskId, relatedTaskIds: this.newRelatedTaskIds })
-                .then(() => saveTaskProjects({ taskId, projectIds: this.newProjectIds }))
-                .then(() => saveTaskTags({ taskId, tagIds: this.newTaskTagChips.map(t => t.id) }))
-                .then(() => {
-                    if (this._newDescMentionedIds.length > 0) {
-                        return saveMentions({ taskId, userIds: this._newDescMentionedIds });
-                    }
-                })
-                .then(() => this._syncMonday(taskId, this.newPostToMonday, false));
-        })
-        .then(() => {
-            this._newDescMentionedIds = [];
-            this.showNewDescDropdown = false;
-            if (this.newTaskHasAttachments) {
-                this.newTaskHasAttachments = false;
-                // Modal stays open — _newTaskSavedId set, newTaskSaved getter shows file uploader
-            } else {
-                this._newTaskSavedId = null;
-                this.showNewTaskModal = false;
-                this.newAssignedLabel = '';
-                this.showNewAssignedDropdown = false;
-                this.newSmartGoalIds = [];
-                this.newSmartGoalSearch = '';
-                this.showNewSmartGoalDropdown = false;
-                this.newRelatedTaskIds = [];
-                this.newRelatedTaskSearch = '';
-                this.showNewRelatedDropdown = false;
-                this.newProjectIds = [];
-                this.newProjectSearch = '';
-                this.showNewProjectDropdown = false;
-                this.newTaskTagChips = [];
-                this.newTaskTagSearch = '';
-                this.showNewTaskTagDropdown = false;
-                this.newTaskTagOptions = [];
-                this.showToast('Task Created', 'Task saved successfully.', 'success');
+        // Captured up front so edits made while saving can't change what gets written.
+        const relatedTaskIds = [...this.newRelatedTaskIds];
+        const projectIds     = [...this.newProjectIds];
+        const tagIds         = this.newTaskTagChips.map(t => t.id);
+        const mentionedIds   = [...this._newDescMentionedIds];
+        const keepOpen       = this.newTaskHasAttachments;
+        const postToMonday   = this.newPostToMonday;
+
+        let created;
+        try {
+            created = await createTask({
+                subject:       this.newTask.Subject,
+                projectId:     projectIds[0] || null,
+                kanbanStatus:  this.newTask.Kanban_Status__c,
+                dueDate:       this.newTask.ActivityDate || null,
+                description:   this.newTask.Description,
+                priority:      this.newTask.Priority,
+                smartGoalIds:  [...this.newSmartGoalIds],
+                timeSpent:     this.newTask.timeSpent    != null ? this.newTask.timeSpent : null,
+                assignedToId:  this.newTask.assignedToId || null,
+                assignToMonth: newAssignDate
+            });
+        } catch (err) {
+            this.savingTask = false;
+            this.showError('Failed to create task', err);
+            return;
+        }
+
+        // The task now exists. Nothing below may report it as "not created".
+        const taskId = created.Id;
+        const failed = [];
+        const attempt = async (label, action) => {
+            try {
+                await action();
+            } catch (err) {
+                if (!this._checkSessionExpiry(err)) failed.push(`${label} (${this._errorMessage(err)})`);
             }
-            return this._refreshTasks();
-        })
-        .catch(err => this.showError('Failed to create task', err));
+        };
+        await attempt('related tasks', () => saveTaskRelations({ taskId, relatedTaskIds }));
+        await attempt('projects', () => saveTaskProjects({ taskId, projectIds }));
+        await attempt('tags', () => saveTaskTags({ taskId, tagIds }));
+        if (mentionedIds.length > 0) {
+            await attempt('mentions', () => saveMentions({ taskId, userIds: mentionedIds }));
+        }
+        await this._syncMonday(taskId, postToMonday, false);
+
+        this._newDescMentionedIds = [];
+        this.showNewDescDropdown = false;
+        if (keepOpen) {
+            // Modal stays open: setting _newTaskSavedId shows the file uploader.
+            this._newTaskSavedId = taskId;
+            this.newTaskHasAttachments = false;
+        } else {
+            this._newTaskSavedId = null;
+            this.showNewTaskModal = false;
+            this.newAssignedLabel = '';
+            this.showNewAssignedDropdown = false;
+            this.newSmartGoalIds = [];
+            this.newSmartGoalSearch = '';
+            this.showNewSmartGoalDropdown = false;
+            this.newRelatedTaskIds = [];
+            this.newRelatedTaskSearch = '';
+            this.showNewRelatedDropdown = false;
+            this.newProjectIds = [];
+            this.newProjectSearch = '';
+            this.showNewProjectDropdown = false;
+            this.newTaskTagChips = [];
+            this.newTaskTagSearch = '';
+            this.showNewTaskTagDropdown = false;
+            this.newTaskTagOptions = [];
+        }
+        this.savingTask = false;
+
+        const name = created.Task_Number__c || 'The task';
+        if (failed.length > 0) {
+            this.showToast('Task created, but some details were not saved',
+                `${name} was saved. Not saved: ${failed.join('; ')}. Open the task to add them; do not create it again.`,
+                'warning');
+        } else if (!keepOpen) {
+            this.showToast('Task Created', 'Task saved successfully.', 'success');
+        }
+
+        try {
+            await this._refreshTasks();
+        } catch (err) {
+            if (!this._checkSessionExpiry(err)) {
+                this.showToast('Task saved, but the board did not refresh', 'Reload the page to see it.', 'warning');
+            }
+        }
     }
 
     handleNewTaskHasAttachmentsChange(event) {
@@ -2566,8 +2610,12 @@ export default class TaskKanban extends LightningElement {
 
     showError(title, err) {
         if (this._checkSessionExpiry(err)) return;
-        const msg = err && err.body ? err.body.message : '';
-        this.showToast(title, msg, 'error');
+        this.showToast(title, err ? this._errorMessage(err) : '', 'error');
+    }
+
+    // Only Apex errors carry a body; network and script errors carry a message, or nothing.
+    _errorMessage(err) {
+        return (err && err.body && err.body.message) || (err && err.message) || 'no response from Salesforce';
     }
 
     _checkSessionExpiry(err) {
