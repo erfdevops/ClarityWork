@@ -1019,8 +1019,8 @@
                 </div>
                 <footer class="custom-modal-footer">
                     <template if:false={newTaskSaved}>
-                        <lightning-button label="Cancel" onclick={handleCloseModal}></lightning-button>
-                        <lightning-button label="Save" variant="brand" onclick={handleSaveTask}></lightning-button>
+                        <lightning-button label="Cancel" onclick={handleCloseModal} disabled={savingTask}></lightning-button>
+                        <lightning-button label={saveTaskLabel} variant="brand" onclick={handleSaveTask} disabled={savingTask}></lightning-button>
                     </template>
                     <template if:true={newTaskSaved}>
                         <span></span>
