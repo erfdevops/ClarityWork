@@ -2,12 +2,20 @@
  * Service Console Case → Monday.com.
  *
  * When a Case is created, it is matched to a Monday_Case_Route__mdt row (record type / Case type /
- * origin) and one parent item is posted to that row's board and group. Monday then takes over:
+ * origin) and one parent item is posted for it:
+ *   - Board: the route's Board_Id__c when set (a shared team board); when blank, the board the Case
+ *     OWNER connected in Clarity Work (Monday_Board__c). So the Salesforce assignment rule that picks
+ *     the counselor also picks the Monday board.
+ *   - Group: the route's Group_Name__c, else the Case Type (else the record type); created if missing.
+ * Monday then takes over:
  *   - automations on the board fire on "item created in this group" or on the Initial Status set here,
- *   - or the item is copied from a template item that already has its subitems (Template_Item_Id__c),
+ *   - or the item is copied from a template item that already has its subitems (Template_Item_Id__c;
+ *     fixed-board routes only, since a copy lands on the template's own board),
  *   - or Salesforce adds the subitems listed on the route (Subitems__c).
- * The item is assigned to the Case owner (matched by email). A queue-owned Case gets an unassigned
- * item; when a person takes the Case, the item's owner is filled in.
+ * The item is assigned to the Case owner (matched by email).
+ * Owner changes: a Case reassigned to someone with a different board is re-posted on that board and
+ * the old item archived; a fixed-board item just changes owner. A queue-owned Case on an owner-board
+ * route waits ("Waiting for Owner") and is posted when a person takes it.
  *
  * Runs in MondayCaseSyncJob (background), through the shared "Monday" connection, so it works for
  * Cases created by the Agentforce agent. Monday failures are recorded on the Case, never thrown.
@@ -29,7 +37,7 @@ public without sharing class MondayCaseService {
         if (testRoutes != null) return testRoutes;
         List<Monday_Case_Route__mdt> routes = new List<Monday_Case_Route__mdt>();
         for (Monday_Case_Route__mdt r : Monday_Case_Route__mdt.getAll().values()) {
-            if (r.Active__c && String.isNotBlank(r.Board_Id__c)) routes.add(r);
+            if (r.Active__c) routes.add(r);
         }
         return routes;
     }
@@ -67,15 +75,29 @@ public without sharing class MondayCaseService {
 
     // ─── Sync ────────────────────────────────────────────────────────────────
 
+    public static final String STATUS_WAITING  = 'Waiting for Owner';
+    public static final String STATUS_NO_BOARD = 'No Board';
+
     // Posts each Case that has no Monday item yet; for Cases already posted, refreshes the item's
-    // name and owner (e.g. after a queue-owned Case is taken). Callouts first, then one DML.
+    // name and owner, or re-posts it on the new owner's board. Callouts first, then one DML.
     public static void syncCases(List<Id> caseIds) {
         List<Case> cases = [
             SELECT Id, CaseNumber, Subject, Description, Type, Origin, RecordTypeId, OwnerId,
                    ContactId, Contact.Name, Monday_Item_Id__c, Monday_Board_Id__c, Monday_Item_URL__c
             FROM Case WHERE Id IN :caseIds
         ];
-        Map<Id, String> ownerEmails = ownerEmails(cases);
+        Map<Id, Monday_Case_Route__mdt> routes = new Map<Id, Monday_Case_Route__mdt>();
+        Set<String> fixedNames = new Set<String>();
+        for (Case c : cases) {
+            Monday_Case_Route__mdt r = routeFor(c);
+            routes.put(c.Id, r);
+            if (r != null && String.isNotBlank(r.Assign_To__c)) fixedNames.add(r.Assign_To__c.trim().toLowerCase());
+        }
+        Map<Id, User> owners = ownerUsers(cases);
+        Map<String, User> fixedUsers = usersByUsername(fixedNames);
+        Set<Id> assigneeIds = new Set<Id>(owners.keySet());
+        for (User u : fixedUsers.values()) assigneeIds.add(u.Id);
+        Map<Id, String> userBoards = ownerBoards(assigneeIds);
         Map<String, BoardInfo> boards = new Map<String, BoardInfo>();
         Map<String, String> mondayUsers = new Map<String, String>();
         List<Case> updates = new List<Case>();
@@ -83,23 +105,47 @@ public without sharing class MondayCaseService {
         for (Case c : cases) {
             Case upd = new Case(Id = c.Id);
             try {
-                if (String.isNotBlank(c.Monday_Item_Id__c)) {
+                Monday_Case_Route__mdt route = routes.get(c.Id);
+                // Who the Monday item belongs to: the route's fixed assignee, else the Case owner
+                Boolean fixed = route != null && String.isNotBlank(route.Assign_To__c);
+                User owner = fixed ? fixedUsers.get(route.Assign_To__c.trim().toLowerCase()) : owners.get(c.OwnerId);
+                if (fixed && owner == null) {
+                    throw new MondayApiClient.MondayException('Monday Case Route ' + route.DeveloperName
+                        + ': no active Salesforce user with username ' + route.Assign_To__c.trim() + '.');
+                }
+                Boolean ownerBoardRoute = route != null && String.isBlank(route.Board_Id__c);
+                String target = route == null ? null
+                    : (ownerBoardRoute ? (owner == null ? null : userBoards.get(owner.Id)) : route.Board_Id__c.trim());
+                String mondayUserId = mondayUserFor(mondayUsers, owner == null ? null : owner.Email);
+                Boolean linked = String.isNotBlank(c.Monday_Item_Id__c);
+
+                if (linked && !(ownerBoardRoute && target != null && target != c.Monday_Board_Id__c)) {
+                    // Same board: just keep the item's owner and name current
                     BoardInfo b = board(boards, c.Monday_Board_Id__c);
-                    Map<String, Object> vals = ownerValue(b, mondayUserFor(mondayUsers, ownerEmails.get(c.OwnerId)));
+                    Map<String, Object> vals = ownerValue(b, mondayUserId);
                     vals.put('name', itemName(c));
                     MondayApiClient.updateItem(c.Monday_Board_Id__c, c.Monday_Item_Id__c, JSON.serialize(vals));
+                } else if (route == null) {
+                    upd.Monday_Sync_Status__c = 'No Route';
+                    upd.Monday_Sync_Error__c  = 'No active Monday Case Route matches this Case.';
+                    updates.add(upd);
+                    continue;
+                } else if (target == null) {
+                    upd.Monday_Sync_Status__c = owner == null ? STATUS_WAITING : STATUS_NO_BOARD;
+                    upd.Monday_Sync_Error__c  = owner == null
+                        ? 'Owned by a queue; posts to Monday when a person takes the Case.'
+                        : (owner.Name + ' has no Monday board connected in Clarity Work.').left(255);
+                    updates.add(upd);
+                    continue;
                 } else {
-                    Monday_Case_Route__mdt route = routeFor(c);
-                    if (route == null) {
-                        upd.Monday_Sync_Status__c = 'No Route';
-                        upd.Monday_Sync_Error__c  = 'No active Monday Case Route matches this Case.';
-                        updates.add(upd);
-                        continue;
+                    // New item, or the Case moved to someone with a different board
+                    BoardInfo b = board(boards, target);
+                    String itemId = postCase(c, route, target, b, mondayUserId);
+                    if (linked) {
+                        try { MondayApiClient.archiveItem(c.Monday_Item_Id__c); } catch (Exception e) { /* old item may already be gone */ }
                     }
-                    BoardInfo b = board(boards, route.Board_Id__c);
-                    String itemId = postCase(c, route, b, mondayUserFor(mondayUsers, ownerEmails.get(c.OwnerId)));
                     upd.Monday_Item_Id__c  = itemId;
-                    upd.Monday_Board_Id__c = route.Board_Id__c;
+                    upd.Monday_Board_Id__c = target;
                     upd.Monday_Item_URL__c = b.url + '/pulses/' + itemId;
                 }
                 upd.Monday_Sync_Status__c = 'Synced';
@@ -114,24 +160,36 @@ public without sharing class MondayCaseService {
         if (!updates.isEmpty()) update updates;
     }
 
+    // Group for the Case: the route's group, else the Case Type, else the record type name
+    @TestVisible
+    private static String groupNameFor(Case c, Monday_Case_Route__mdt route) {
+        if (String.isNotBlank(route.Group_Name__c)) return route.Group_Name__c.trim();
+        if (String.isNotBlank(c.Type)) return c.Type.trim();
+        Schema.RecordTypeInfo info = c.RecordTypeId == null ? null
+            : Schema.SObjectType.Case.getRecordTypeInfosById().get(c.RecordTypeId);
+        return info == null ? null : info.getName();
+    }
+
     // Creates (or copies from the template) the parent item, places it, and adds route subitems; returns its Id
-    private static String postCase(Case c, Monday_Case_Route__mdt route, BoardInfo b, String mondayUserId) {
-        String groupId = String.isBlank(route.Group_Name__c) ? null : MondayService.groupIdFor(b.raw, route.Group_Name__c);
-        if (groupId == null && String.isNotBlank(route.Group_Name__c)) {
-            groupId = MondayApiClient.createGroup(route.Board_Id__c, route.Group_Name__c.trim().left(255));
-            b.addGroup(groupId, route.Group_Name__c);
+    private static String postCase(Case c, Monday_Case_Route__mdt route, String boardId, BoardInfo b, String mondayUserId) {
+        String groupName = groupNameFor(c, route);
+        String groupId = String.isBlank(groupName) ? null : MondayService.groupIdFor(b.raw, groupName);
+        if (groupId == null && String.isNotBlank(groupName)) {
+            groupId = MondayApiClient.createGroup(boardId, groupName.left(255));
+            b.addGroup(groupId, groupName);
         }
         if (groupId == null) groupId = b.topGroupId;
 
         Map<String, Object> vals = columnValues(c, route, b, mondayUserId);
         String itemId;
-        if (String.isNotBlank(route.Template_Item_Id__c)) {
-            itemId = MondayApiClient.duplicateItem(route.Board_Id__c, route.Template_Item_Id__c.trim());
+        // A template copy lands on the template's own board, so templates apply to fixed-board routes only
+        if (String.isNotBlank(route.Template_Item_Id__c) && String.isNotBlank(route.Board_Id__c)) {
+            itemId = MondayApiClient.duplicateItem(boardId, route.Template_Item_Id__c.trim());
             vals.put('name', itemName(c));
-            MondayApiClient.updateItem(route.Board_Id__c, itemId, JSON.serialize(vals));
+            MondayApiClient.updateItem(boardId, itemId, JSON.serialize(vals));
             MondayApiClient.moveItemToGroup(itemId, groupId);
         } else {
-            Map<String, Object> item = MondayApiClient.createItem(route.Board_Id__c, groupId, itemName(c), JSON.serialize(vals));
+            Map<String, Object> item = MondayApiClient.createItem(boardId, groupId, itemName(c), JSON.serialize(vals));
             itemId = String.valueOf(item.get('id'));
         }
         if (String.isNotBlank(route.Subitems__c)) {
@@ -181,13 +239,38 @@ public without sharing class MondayCaseService {
         return vals;
     }
 
-    // Case owners that are Users (queues have no email here) → email
-    private static Map<Id, String> ownerEmails(List<Case> cases) {
+    // Case owners that are Users (queue owners are left out)
+    private static Map<Id, User> ownerUsers(List<Case> cases) {
         Set<Id> userIds = new Set<Id>();
         for (Case c : cases) if (c.OwnerId != null && c.OwnerId.getSObjectType() == User.SObjectType) userIds.add(c.OwnerId);
-        Map<Id, String> emails = new Map<Id, String>();
-        for (User u : [SELECT Id, Email FROM User WHERE Id IN :userIds]) emails.put(u.Id, u.Email);
-        return emails;
+        return new Map<Id, User>([SELECT Id, Name, Email FROM User WHERE Id IN :userIds]);
+    }
+
+    // Route assignees by username. A sandbox appends ".<sandbox>" to usernames, so the route's value
+    // (e.g. tgreen@dallaserf.org) matches the exact username or that username plus a sandbox suffix.
+    private static Map<String, User> usersByUsername(Set<String> names) {
+        Map<String, User> result = new Map<String, User>();
+        if (names.isEmpty()) return result;
+        List<String> patterns = new List<String>();
+        for (String n : names) patterns.add(n + '%');
+        for (User u : [SELECT Id, Name, Email, Username FROM User WHERE IsActive = true AND Username LIKE :patterns]) {
+            String un = u.Username.toLowerCase();
+            for (String n : names) {
+                if (un == n || un.startsWith(n + '.')) result.put(n, u);
+            }
+        }
+        return result;
+    }
+
+    // User Id → Monday board Id they connected in Clarity Work (latest if several)
+    private static Map<Id, String> ownerBoards(Set<Id> userIds) {
+        Map<Id, String> result = new Map<Id, String>();
+        for (Monday_Board__c b : [SELECT OwnerId, Board_Id__c FROM Monday_Board__c
+                                  WHERE OwnerId IN :userIds AND Board_Id__c != null
+                                  ORDER BY LastModifiedDate ASC]) {
+            result.put(b.OwnerId, b.Board_Id__c.trim());   // ascending, so the latest wins
+        }
+        return result;
     }
 
     private static String mondayUserFor(Map<String, String> cache, String email) {

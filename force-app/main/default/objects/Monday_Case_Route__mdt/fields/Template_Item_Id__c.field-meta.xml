@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
     <fullName>Template_Item_Id__c</fullName>
-    <description>Optional: Monday item to duplicate (with its subitems) instead of creating a blank item.</description>
+    <description>Optional: Monday item to duplicate (with its subitems) instead of creating a blank item. Only used when Board Id is set, because the copy lands on the template's own board.</description>
     <externalId>false</externalId>
     <label>Template Item Id</label>
     <length>64</length>

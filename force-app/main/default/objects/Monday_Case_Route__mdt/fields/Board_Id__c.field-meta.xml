@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
     <fullName>Board_Id__c</fullName>
-    <description>Monday.com board Id (the number in the board URL).</description>
+    <description>Monday.com board Id (the number in the board URL) for a shared team board. Blank = the Monday board the assignee (Case owner, or Monday Assignee) connected in Clarity Work.</description>
     <externalId>false</externalId>
     <label>Board Id</label>
     <length>64</length>

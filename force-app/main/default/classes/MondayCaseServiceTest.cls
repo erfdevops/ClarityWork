@@ -212,6 +212,144 @@ private class MondayCaseServiceTest {
         Assert.isNotNull(c.Monday_Sync_Error__c);
     }
 
+    // ─── Owner-board routes (route has no Board Id: post to the Case owner's own board) ───────
+
+    private static Monday_Case_Route__mdt ownerBoardRoute(String caseType) {
+        return new Monday_Case_Route__mdt(DeveloperName = 'Owner_' + caseType.replace(' ', '_'), Active__c = true,
+            Case_Type__c = caseType, Initial_Status__c = 'New Case', Template_Item_Id__c = '42');
+    }
+
+    private static User otherUser() {
+        User u = new User(LastName = 'Counselor', Alias = 'mcount', Email = 'counselor@example.com',
+            Username = 'monday.counselor.' + System.currentTimeMillis() + '@example.com.sbx',
+            ProfileId = UserInfo.getProfileId(), TimeZoneSidKey = 'America/Chicago',
+            LocaleSidKey = 'en_US', EmailEncodingKey = 'UTF-8', LanguageLocaleKey = 'en_US');
+        insert u;
+        return u;
+    }
+
+    @IsTest
+    static void ownerBoardRoutePostsToOwnersBoardInCaseTypeGroup() {
+        Mock mock = new Mock();
+        Test.setMock(HttpCalloutMock.class, mock);
+        insert new Monday_Board__c(Name = 'Mine', Board_Id__c = '123');
+        MondayCaseService.testRoutes = new List<Monday_Case_Route__mdt>{ ownerBoardRoute('QDRO') };
+
+        Test.startTest();
+        insert newCase('QDRO', 'Phone');
+        Test.stopTest();
+
+        Case c = [SELECT Monday_Item_Id__c, Monday_Board_Id__c, Monday_Sync_Status__c FROM Case LIMIT 1];
+        Assert.areEqual('Synced', c.Monday_Sync_Status__c);
+        Assert.areEqual('123', c.Monday_Board_Id__c, 'posted to the owner\'s board');
+        Assert.isTrue(mock.sent('create_group', 'QDRO'), 'group named after the Case Type');
+        Assert.isTrue(mock.sent('create_item', 'grp_new'));
+        Assert.areEqual(0, mock.count('duplicate_item'), 'templates are ignored on owner-board routes');
+    }
+
+    @IsTest
+    static void ownerWithoutBoardOrQueueOwnerWaits() {
+        Mock mock = new Mock();
+        Test.setMock(HttpCalloutMock.class, mock);
+        MondayCaseService.testRoutes = new List<Monday_Case_Route__mdt>();   // inserts queue nothing
+        Case mine = newCase('QDRO', 'Phone');
+        insert mine;
+        Group q = new Group(Name = 'Monday Test Queue', Type = 'Queue');
+        System.runAs(new User(Id = UserInfo.getUserId())) {
+            insert q;
+            insert new QueueSobject(QueueId = q.Id, SobjectType = 'Case');
+        }
+        Case queued = newCase('QDRO', 'Phone');
+        queued.OwnerId = q.Id;
+        insert queued;
+        MondayCaseService.testRoutes = new List<Monday_Case_Route__mdt>{ ownerBoardRoute('QDRO') };
+
+        MondayCaseService.syncCases(new List<Id>{ mine.Id, queued.Id });
+
+        Assert.areEqual(MondayCaseService.STATUS_NO_BOARD,
+            [SELECT Monday_Sync_Status__c FROM Case WHERE Id = :mine.Id].Monday_Sync_Status__c);
+        Assert.areEqual(MondayCaseService.STATUS_WAITING,
+            [SELECT Monday_Sync_Status__c FROM Case WHERE Id = :queued.Id].Monday_Sync_Status__c);
+        Assert.areEqual(0, mock.count('create_item'));
+    }
+
+    @IsTest
+    static void reassignedCaseMovesToNewOwnersBoard() {
+        Mock mock = new Mock();
+        Test.setMock(HttpCalloutMock.class, mock);
+        User other = otherUser();
+        insert new Monday_Board__c(Name = 'Theirs', Board_Id__c = '456', OwnerId = other.Id);
+        MondayCaseService.testRoutes = new List<Monday_Case_Route__mdt>();
+        Case c = newCase('QDRO', 'Phone');
+        insert c;
+        MondayCaseService.testRoutes = new List<Monday_Case_Route__mdt>{ ownerBoardRoute('QDRO') };
+        update new Case(Id = c.Id, Monday_Item_Id__c = '555', Monday_Board_Id__c = '123');
+
+        Test.startTest();
+        update new Case(Id = c.Id, OwnerId = other.Id);   // trigger queues the move
+        Test.stopTest();
+
+        c = [SELECT Monday_Item_Id__c, Monday_Board_Id__c, Monday_Sync_Status__c FROM Case WHERE Id = :c.Id];
+        Assert.areEqual('Synced', c.Monday_Sync_Status__c);
+        Assert.areEqual('456', c.Monday_Board_Id__c, 'now on the new owner\'s board');
+        Assert.isTrue(mock.sent('create_item', '456'));
+        Assert.isTrue(mock.sent('archive_item', '555'), 'old item archived');
+    }
+
+    @IsTest
+    static void waitingCasePostsWhenAPersonTakesIt() {
+        Mock mock = new Mock();
+        Test.setMock(HttpCalloutMock.class, mock);
+        User other = otherUser();
+        insert new Monday_Board__c(Name = 'Theirs', Board_Id__c = '456', OwnerId = other.Id);
+        MondayCaseService.testRoutes = new List<Monday_Case_Route__mdt>();
+        Case c = newCase('QDRO', 'Phone');
+        insert c;
+        MondayCaseService.testRoutes = new List<Monday_Case_Route__mdt>{ ownerBoardRoute('QDRO') };
+        // running user has no board: nothing posted yet
+        MondayCaseService.syncCases(new List<Id>{ c.Id });
+
+        Test.startTest();
+        update new Case(Id = c.Id, OwnerId = other.Id);
+        Test.stopTest();
+
+        Assert.areEqual('456', [SELECT Monday_Board_Id__c FROM Case WHERE Id = :c.Id].Monday_Board_Id__c);
+    }
+
+    @IsTest
+    static void fixedAssigneeGetsCaseWhoeverOwnsIt() {
+        Mock mock = new Mock();
+        Test.setMock(HttpCalloutMock.class, mock);
+        User todd = otherUser();
+        insert new Monday_Board__c(Name = 'Theirs', Board_Id__c = '456', OwnerId = todd.Id);
+        Monday_Case_Route__mdt r = ownerBoardRoute('QDRO');
+        // a sandbox username carries a suffix; the route names the base username
+        r.Assign_To__c = todd.Username.substringBeforeLast('.');   // ...@example.com
+        Monday_Case_Route__mdt missing = ownerBoardRoute('Estate');
+        missing.Assign_To__c = 'nobody.here@example.com';
+        MondayCaseService.testRoutes = new List<Monday_Case_Route__mdt>{ r, missing };
+
+        Test.startTest();
+        insert new List<Case>{ newCase('QDRO', 'Phone'), newCase('Estate', 'Phone') };   // owned by the running user
+        Test.stopTest();
+
+        Case qdro = [SELECT OwnerId, Monday_Board_Id__c, Monday_Sync_Status__c FROM Case WHERE Type = 'QDRO'];
+        Assert.areEqual('456', qdro.Monday_Board_Id__c, 'on the assignee\'s board');
+        Assert.areEqual(UserInfo.getUserId(), qdro.OwnerId, 'Salesforce owner unchanged');
+        Assert.isTrue(mock.sent('users (emails', todd.Email), 'Monday person is the assignee');
+        Case estate = [SELECT Monday_Sync_Status__c, Monday_Sync_Error__c FROM Case WHERE Type = 'Estate'];
+        Assert.areEqual('Error', estate.Monday_Sync_Status__c);
+        Assert.isTrue(estate.Monday_Sync_Error__c.contains('nobody.here@example.com'));
+    }
+
+    @IsTest
+    static void groupNameFallsBackToTypeThenRecordType() {
+        Monday_Case_Route__mdt r = new Monday_Case_Route__mdt(Group_Name__c = ' Team Group ');
+        Assert.areEqual('Team Group', MondayCaseService.groupNameFor(new Case(Type = 'QDRO'), r));
+        Assert.areEqual('QDRO', MondayCaseService.groupNameFor(new Case(Type = 'QDRO'), new Monday_Case_Route__mdt()));
+        Assert.isNull(MondayCaseService.groupNameFor(new Case(), new Monday_Case_Route__mdt()));
+    }
+
     @IsTest
     static void itemNameFallsBackToType() {
         Assert.areEqual('00001 - Callback Request',
