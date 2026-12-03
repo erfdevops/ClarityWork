@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Initial_Status__c</fullName>
+    <description>Label to set in the board Status column when the item is created (fires Status automations). Must exist on the board.</description>
+    <externalId>false</externalId>
+    <label>Initial Status</label>
+    <length>80</length>
+    <required>false</required>
+    <type>Text</type>
+    <unique>false</unique>
+    <fieldManageability>DeveloperControlled</fieldManageability>
+</CustomField>

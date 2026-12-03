@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomField xmlns="http://soap.sforce.com/2006/04/metadata">
+    <fullName>Subitems__c</fullName>
+    <description>Optional: subitems Salesforce creates under the item, one per line.</description>
+    <externalId>false</externalId>
+    <label>Subitems</label>
+    <length>5000</length>
+    <type>LongTextArea</type>
+    <visibleLines>6</visibleLines>
+    <fieldManageability>DeveloperControlled</fieldManageability>
+</CustomField>

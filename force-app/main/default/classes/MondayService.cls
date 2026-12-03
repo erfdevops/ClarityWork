@@ -449,7 +449,7 @@ public with sharing class MondayService {
 
     // Id of the board group whose title matches the goal name (case/spacing-insensitive), or null
     @TestVisible
-    private static String groupIdFor(Map<String, Object> mondayBoard, String goalName) {
+    public static String groupIdFor(Map<String, Object> mondayBoard, String goalName) {
         String want = normalize(goalName);
         for (Object o : (List<Object>) mondayBoard.get('groups')) {
             Map<String, Object> g = (Map<String, Object>) o;
@@ -533,7 +533,7 @@ public with sharing class MondayService {
 
     // First candidate present on the board (case-insensitive), returned with the board's own spelling
     @TestVisible
-    private static String matchLabel(List<String> candidates, String boardLabelsJson) {
+    public static String matchLabel(List<String> candidates, String boardLabelsJson) {
         if (candidates == null || String.isBlank(boardLabelsJson)) return null;
         Map<String, String> byLower = new Map<String, String>();
         for (Object o : (List<Object>) JSON.deserializeUntyped(boardLabelsJson)) {
@@ -546,7 +546,7 @@ public with sharing class MondayService {
     }
 
     // Non-blank labels from a status column's settings_str ({"labels":{"0":"Working on it",...}})
-    private static List<String> labelsOf(Map<String, Object> column) {
+    public static List<String> labelsOf(Map<String, Object> column) {
         List<String> labels = new List<String>();
         String settings = (String) column.get('settings_str');
         if (String.isBlank(settings)) return labels;

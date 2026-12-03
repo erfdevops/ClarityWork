@@ -103,6 +103,24 @@ public with sharing class MondayApiClient {
         return grp == null ? null : (String) grp.get('id');
     }
 
+    // Returns the new subitem's Id
+    public static String createSubitem(String parentItemId, String itemName) {
+        Map<String, Object> data = query(
+            'mutation ($parent: ID!, $name: String!) { create_subitem (parent_item_id: $parent, item_name: $name) { id } }',
+            new Map<String, Object>{ 'parent' => parentItemId, 'name' => itemName }
+        );
+        return String.valueOf(((Map<String, Object>) data.get('create_subitem')).get('id'));
+    }
+
+    // Copies an item (a "template" item, with its subitems) on the same board; returns the copy's Id
+    public static String duplicateItem(String boardId, String itemId) {
+        Map<String, Object> data = query(
+            'mutation ($board: ID!, $item: ID!) { duplicate_item (board_id: $board, item_id: $item, with_updates: false) { id } }',
+            new Map<String, Object>{ 'board' => boardId, 'item' => itemId }
+        );
+        return String.valueOf(((Map<String, Object>) data.get('duplicate_item')).get('id'));
+    }
+
     // Archives (not deletes) the item; it can be restored from the board's archive in Monday
     public static void archiveItem(String itemId) {
         query(

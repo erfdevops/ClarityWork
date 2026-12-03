@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<CustomObject xmlns="http://soap.sforce.com/2006/04/metadata">
+    <description>Where a new Case is posted in Monday.com. A Case uses the most specific active row whose Record Type, Case Type and Origin all match (blank = any). Edit in Setup > Custom Metadata Types; no deploy needed.</description>
+    <label>Monday Case Route</label>
+    <pluralLabel>Monday Case Routes</pluralLabel>
+    <visibility>Public</visibility>
+</CustomObject>
