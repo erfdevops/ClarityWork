@@ -4,6 +4,10 @@
         <application>TaskManagement</application>
         <visible>true</visible>
     </applicationVisibilities>
+    <classAccesses>
+        <apexClass>TaskKanbanController</apexClass>
+        <enabled>true</enabled>
+    </classAccesses>
     <description>Grants everything needed to use the Clarity Work app: app and tab visibility, access to Clarity Work objects, and the Clarity Work Task fields. Assign to any user who should use Clarity Work, regardless of their profile.</description>
     <fieldPermissions>
         <editable>true</editable>
